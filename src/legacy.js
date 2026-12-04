@@ -33,9 +33,68 @@ function switchTab(t){const prev=tab;tab=t;page=0;if(t==='manual'){ $('status').
 let toastTimer;function toast(t){let el=$('toast');if(!el){el=document.createElement('div');el.id='toast';el.className='toast';el.setAttribute('role','status');document.body.append(el)}el.textContent=t;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,2500)}async function copyValue(v){try{await navigator.clipboard.writeText(v)}catch{let e=document.createElement('textarea');e.value=v;document.body.append(e);e.select();let ok=document.execCommand('copy');e.remove();if(!ok){toast('Não foi possível copiar. Selecione o valor manualmente.');return}}toast('Copiado: '+v)}
 // Importador XLSX local: ZIP + XML, sem dependências externas.
 const td=new TextDecoder(), te=new TextEncoder();function xmlun(s){return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi,(_,x)=>x[0]==='#'?String.fromCodePoint(x[1].toLowerCase()==='x'?parseInt(x.slice(2),16):Number(x.slice(1))):({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"})[x]||'')}
-async function unzip(buf){let a=new Uint8Array(buf),v=new DataView(buf),e=a.length-22;while(e>=Math.max(0,a.length-65557)&&v.getUint32(e,true)!==0x06054b50)e--;if(e<0||v.getUint32(e,true)!==0x06054b50)throw Error('Arquivo XLSX inválido.');let off=v.getUint32(e+16,true),n=v.getUint16(e+10,true),files=new Map();for(let i=0;i<n;i++){if(v.getUint32(off,true)!==0x02014b50)throw Error('ZIP inválido');let method=v.getUint16(off+10,true),size=v.getUint32(off+20,true),nl=v.getUint16(off+28,true),ex=v.getUint16(off+30,true),co=v.getUint16(off+32,true),lo=v.getUint32(off+42,true),name=td.decode(a.subarray(off+46,off+46+nl)),start=lo+30+v.getUint16(lo+26,true)+v.getUint16(lo+28,true);files.set(name,{method,bytes:a.subarray(start,start+size)});off+=46+nl+ex+co}return async name=>{let f=files.get(name);if(!f)return null;if(f.method===0)return td.decode(f.bytes);if(f.method!==8)throw Error('Compactação não suportada');let stream=new Blob([f.bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));return td.decode(await new Response(stream).arrayBuffer())}}
+async function unzip(buf){let a=new Uint8Array(buf),v=new DataView(buf),e=a.length-22;while(e>=Math.max(0,a.length-65557)&&v.getUint32(e,true)!==0x06054b50)e--;if(e<0||v.getUint32(e,true)!==0x06054b50)throw Error('Arquivo XLSX inválido.');let off=v.getUint32(e+16,true),n=v.getUint16(e+10,true),files=new Map();for(let i=0;i<n;i++){if(v.getUint32(off,true)!==0x02014b50)throw Error('ZIP inválido');let method=v.getUint16(off+10,true),size=v.getUint32(off+20,true),nl=v.getUint16(off+28,true),ex=v.getUint16(off+30,true),co=v.getUint16(off+32,true),lo=v.getUint32(off+42,true),name=td.decode(a.subarray(off+46,off+46+nl)),start=lo+30+v.getUint16(lo+26,true)+v.getUint16(lo+28,true);files.set(name,{method,bytes:a.subarray(start,start+size)});off+=46+nl+ex+co}const open=name=>{let f=files.get(name);if(!f)return null;if(f.method===0)return new Blob([f.bytes]).stream();if(f.method!==8)throw Error('Compactação não suportada');return new Blob([f.bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))};const get=async name=>{let stream=open(name);return stream?td.decode(await new Response(stream).arrayBuffer()):null};get.openStream=open;return get}
 function xTexts(s){return [...s.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map(m=>xmlun(m[1])).join('')}
-async function readXlsx(file,key){let get=await unzip(await file.arrayBuffer()),wb=await get('xl/workbook.xml'),rel=await get('xl/_rels/workbook.xml.rels'),sheet='xl/worksheets/sheet1.xml';const attr=(tag,key)=>{const m=tag.match(new RegExp('(?:^|\\s)'+key+'\\s*=\\s*(["\\x27])(.*?)\\1'));return m?xmlun(m[2]):''};const tabs=[...(wb||'').matchAll(/<sheet\b[^>]*>/g)].map(m=>({name:attr(m[0],'name'),id:attr(m[0],'r:id')}));const chosen=key==='l'?tabs.find(t=>norm(t.name)==='APONTAMENTO FINAL'):tabs[0];if(key==='l'&&!chosen)throw Error('Aba "Apontamento Final" não localizada no arquivo. Abas encontradas: '+(tabs.map(t=>t.name).join(', ')||'nenhuma'));if(chosen&&rel){const tag=[...rel.matchAll(/<Relationship\b[^>]*>/g)].map(m=>m[0]).find(t=>attr(t,'Id')===chosen.id);const target=tag&&attr(tag,'Target');if(!target)throw Error('Não foi possível localizar os dados da aba '+chosen.name);sheet=target.startsWith('/')?target.slice(1):'xl/'+target} else if(key==='l')throw Error('Estrutura de abas do Excel inválida.');let xml=await get(sheet);if(!xml)throw Error('Aba selecionada não localizada.');let ss=await get('xl/sharedStrings.xml'),strings=ss?[...ss.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)].map(m=>xTexts(m[1])):[];let rows=[];for(let r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)){let arr=[];for(let c of r[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){let ref=c[1].match(/\br="([A-Z]+)\d+"/)?.[1];if(!ref)continue;let idx=0;for(let l of ref)idx=idx*26+l.charCodeAt(0)-64;let typ=c[1].match(/\bt="([^"]+)"/)?.[1],raw=c[2]||'',v=raw.match(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/)?.[1];arr[idx-1]=typ==='s'?strings[Number(v)]??'':typ==='inlineStr'?xTexts(raw):v==null?'':typ==='str'||typ==='d'||typ==='e'?xmlun(v):Number.isFinite(Number(v))?Number(v):xmlun(v)}rows.push(arr)}return rows}
+async function readXlsx(file,key){let get=await unzip(await file.arrayBuffer()),wb=await get('xl/workbook.xml'),rel=await get('xl/_rels/workbook.xml.rels'),sheet='xl/worksheets/sheet1.xml';const attr=(tag,key)=>{const m=tag.match(new RegExp('(?:^|\\s)'+key+'\\s*=\\s*(["\\x27])(.*?)\\1'));return m?xmlun(m[2]):''};const tabs=[...(wb||'').matchAll(/<sheet\b[^>]*>/g)].map(m=>({name:attr(m[0],'name'),id:attr(m[0],'r:id')}));const chosen=key==='l'?tabs.find(t=>norm(t.name)==='APONTAMENTO FINAL'):tabs[0];if(key==='l'&&!chosen)throw Error('Aba "Apontamento Final" não localizada no arquivo. Abas encontradas: '+(tabs.map(t=>t.name).join(', ')||'nenhuma'));if(chosen&&rel){const tag=[...rel.matchAll(/<Relationship\b[^>]*>/g)].map(m=>m[0]).find(t=>attr(t,'Id')===chosen.id);const target=tag&&attr(tag,'Target');if(!target)throw Error('Não foi possível localizar os dados da aba '+chosen.name);sheet=target.startsWith('/')?target.slice(1):'xl/'+target} else if(key==='l')throw Error('Estrutura de abas do Excel inválida.');if(key==='s')return readSankhyaXlsx(get,sheet);let xml=await get(sheet);if(!xml)throw Error('Aba selecionada não localizada.');let ss=await get('xl/sharedStrings.xml'),strings=ss?[...ss.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)].map(m=>xTexts(m[1])):[];let rows=[];for(let r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)){let arr=[];for(let c of r[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){let ref=c[1].match(/\br="([A-Z]+)\d+"/)?.[1];if(!ref)continue;let idx=0;for(let l of ref)idx=idx*26+l.charCodeAt(0)-64;let typ=c[1].match(/\bt="([^"]+)"/)?.[1],raw=c[2]||'',v=raw.match(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/)?.[1];arr[idx-1]=typ==='s'?strings[Number(v)]??'':typ==='inlineStr'?xTexts(raw):v==null?'':typ==='str'||typ==='d'||typ==='e'?xmlun(v):Number.isFinite(Number(v))?Number(v):xmlun(v)}rows.push(arr)}return rows}
+
+async function readSankhyaXlsx(get,sheet){
+ const stream=get.openStream(sheet);if(!stream)throw Error('Aba selecionada não localizada.');
+ // No Sankhya, somente linhas com Mov. Estoque = Entrada fazem parte do apontamento.
+ // Ler linha a linha evita expandir relatórios enormes inteiros em memória.
+ const shared=await get('xl/sharedStrings.xml');
+ const strings=shared?[...shared.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)].map(m=>xTexts(m[1])):[];
+ const aliases=[['OP PAI'],['DESCRICAO DO PRODUTO'],['QTD NEG'],['DT.NEG','DT NEG'],['MOV. ESTOQUE','MOV ESTOQUE']];
+ const rows=[['OP Pai','Descrição do Produto','Qtd Neg','Dt.Neg','Mov. Estoque']];
+ let columns=null,readers=null,scanned=0,pending='';
+ function value(cell){
+  if(!cell)return '';
+  const type=cell.match(/<c\b[^>]*\bt="([^"]+)"/)?.[1]||'';
+  const v=cell.match(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/)?.[1];
+  if(type==='s')return strings[Number(v)]??'';
+  if(type==='inlineStr')return xTexts(cell);
+  if(v==null)return xTexts(cell);
+  if(type==='str'||type==='d'||type==='e')return xmlun(v);
+  return Number.isFinite(Number(v))?Number(v):xmlun(v);
+ }
+ function processRow(segment){
+  const start=segment.lastIndexOf('<row ');if(start<0)return;
+  const xml=segment.slice(start);
+  if(!columns){
+   if(++scanned>60)throw Error('Cabeçalhos Sankhya não encontrados nas primeiras 60 linhas.');
+   const headers=new Map();
+   for(const c of xml.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){
+    const col=c[1].match(/\br="([A-Z]+)\d+"/)?.[1];
+    if(col)headers.set(norm(value(c[0])),col);
+   }
+   const selected=aliases.map(opts=>opts.map(a=>headers.get(a)).find(Boolean));
+   if(selected.every(Boolean)){
+    columns=selected;
+    readers=columns.map(col=>new RegExp('<c\\b[^>]*\\br="'+col+'\\d+"[^>]*>[\\s\\S]*?<\\/c>'));
+   }
+   return;
+  }
+  const movement=xml.match(readers[4]);
+  if(norm(value(movement?.[0]))!=='ENTRADA')return;
+  rows.push(readers.map(re=>value(xml.match(re)?.[0])));
+ }
+ const reader=stream.getReader(),decoder=new TextDecoder();
+ try{
+  for(;;){
+   const {value:chunk,done}=await reader.read();
+   if(done)break;
+   pending+=decoder.decode(chunk,{stream:true});
+   let end;
+   while((end=pending.indexOf('</row>'))!==-1){
+    const row=pending.slice(0,end+6);
+    pending=pending.slice(end+6);
+    processRow(row);
+   }
+  }
+ }finally{reader.releaseLock()}
+ if(!columns)throw Error('Cabeçalhos Sankhya não encontrados. Esperados: OP Pai, Descrição do Produto, Qtd Neg, Dt.Neg e Mov. Estoque.');
+ return rows;
+}
+
 function parseCSV(text){let line=text.split(/\r?\n/).find(l=>l.trim())||'',delim=[';','\t',','].sort((a,b)=>line.split(b).length-line.split(a).length)[0]; // reports may have title before header
  if(line.split(delim).length<3){let sample=text.split(/\r?\n/).slice(0,15).join('\n');delim=[';','\t',','].sort((a,b)=>sample.split(b).length-sample.split(a).length)[0]}
  let rows=[],r=[],s='',quote=false;for(let i=0;i<text.length;i++){let c=text[i];if(c==='"'){if(quote&&text[i+1]==='"'){s+='"';i++}else quote=!quote}else if(!quote&&c===delim){r.push(s);s=''}else if(!quote&&(c==='\n'||c==='\r')){if(c==='\r'&&text[i+1]==='\n')i++;r.push(s);rows.push(r);r=[];s=''}else s+=c}if(s||r.length){r.push(s);rows.push(r)}return rows}
